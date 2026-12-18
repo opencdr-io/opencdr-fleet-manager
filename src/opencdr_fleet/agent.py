@@ -71,6 +71,24 @@ def route(method: str, path: str) -> None:
         raise FleetError("unsupported_core_route")
 
 
+def verify_status(status: dict, expected: dict) -> dict:
+    if status.get("status") != "ok" or not isinstance(status.get("capabilities"), dict):
+        raise FleetError("invalid_agent_status", 502)
+    identity = status.get("deployment", {})
+    if (
+        status.get("product") != "OpenCDR Core"
+        or not isinstance(identity, dict)
+        or identity.get("account_id") != expected["account_id"]
+        or identity.get("home_region") != expected["region"]
+        or identity.get("stage") != expected["stage"]
+    ):
+        raise FleetError("agent_identity_mismatch", 409)
+    version = status.get("management_contract_version", "")
+    if not isinstance(version, str) or version.split(".")[0] != "2":
+        raise FleetError("unsupported_core_contract", 409)
+    return status
+
+
 class Agent:
     def __init__(
         self,
@@ -240,23 +258,7 @@ class Agent:
         return body
 
     def verify(self) -> dict:
-        status = self.get("/status")
-        if status.get("status") != "ok" or not isinstance(status.get("capabilities"), dict):
-            raise FleetError("invalid_agent_status", 502)
-        identity = status.get("deployment", {})
-        expected = self.registration
-        if (
-            status.get("product") != "OpenCDR Core"
-            or not isinstance(identity, dict)
-            or identity.get("account_id") != expected["account_id"]
-            or identity.get("home_region") != expected["region"]
-            or identity.get("stage") != expected["stage"]
-        ):
-            raise FleetError("agent_identity_mismatch", 409)
-        version = status.get("management_contract_version", "")
-        if not isinstance(version, str) or version.split(".")[0] != "2":
-            raise FleetError("unsupported_core_contract", 409)
-        return status
+        return verify_status(self.get("/status"), self.registration)
 
     def pages(self, path: str, query: dict | None = None):
         seen = set()

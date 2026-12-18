@@ -7,6 +7,7 @@ import time
 from decimal import Decimal
 
 from .agent import Agent, resource_path
+from .core_health import current_summary
 from .models import FleetError, json_text, now_iso
 from .polling_policy import intervals, monthly_requests
 
@@ -119,6 +120,9 @@ def poll(store, message: dict, agent_factory=Agent) -> str:
         return "skipped"
     item, token = claimed
     state = store.get_status(name)
+    # Keep historical status for diagnostics. A failed poll cannot renew Lambda evidence.
+    if isinstance(state.get("report"), dict):
+        state["report"].pop("lambda_health", None)
     state.update(
         agent_id=name,
         registration_rev=rev,
@@ -132,12 +136,15 @@ def poll(store, message: dict, agent_factory=Agent) -> str:
     try:
         read_key, _ = store.credentials(item)
         agent = agent_factory(item, read_key, deadline=time.monotonic() + 40)
-        report = agent.verify()
+        report = dict(agent.verify())
         if len(json_text(report)) > 64_000:
             raise FleetError("agent_status_too_large", 502)
+        received = int(time.time() * 1000)
+        if current_summary(report.get("lambda_health"), received) is None:
+            report.pop("lambda_health", None)
         state.update(
             report=redact(report),
-            status_success_ms=int(time.time() * 1000),
+            status_success_ms=received,
             status_verified_at=now_iso(),
             health="degraded",
         )

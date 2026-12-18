@@ -437,6 +437,7 @@ def dispatch(event, store):
             "mode": "observed-state-and-explicit-forwarding",
             "capabilities": {
                 "iam_management": True,
+                "core_lambda_health": "1.0.0",
                 "notifications": "1.0.0" if os.getenv("NOTIFICATION_TABLE") else False,
                 "rule_contract": RULE_CONTRACT_VERSION,
                 "supported_rule_contract_versions": list(SUPPORTED_RULE_CONTRACT_VERSIONS),

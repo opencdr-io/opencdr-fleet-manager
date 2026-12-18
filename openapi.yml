@@ -329,13 +329,32 @@ paths:
           type: string
   /v1/agents:
     get:
+      description: |
+        Lists registered Core agents and their latest observations. An omitted
+        lambda_health summary means current function health is unavailable.
+        The observation health field describes the poll independently.
       responses:
         '200':
-          description: Result or Core proxy envelope
+          description: Registered agents and current Core summaries when verified
           content:
             application/json:
               schema:
                 type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        observation:
+                          type: object
+                          nullable: true
+                          properties:
+                            report:
+                              type: object
+                              properties:
+                                lambda_health:
+                                  $ref: '#/components/schemas/CoreLambdaHealth'
                 additionalProperties: true
         '400':
           description: Invalid request
@@ -5477,6 +5496,24 @@ components:
       name: Authorization
       x-amazon-apigateway-authtype: awsSigv4
   schemas:
+    CoreLambdaHealth:
+      type: object
+      additionalProperties: false
+      description: |
+        Current up to 12 minutes from observed_at. Function counts sum to total.
+        Degraded takes priority, then unknown for missing evidence or no healthy
+        functions. Idle indicates no observed traffic.
+      required: [schema, state, observed_at, window_minutes, total, healthy, idle, degraded, unknown]
+      properties:
+        schema: {type: string, enum: [opencdr.lambda-health/v1]}
+        state: {type: string, enum: [healthy, degraded, unknown]}
+        observed_at: {type: string, format: date-time}
+        window_minutes: {type: integer, enum: [15]}
+        total: {type: integer, minimum: 1, maximum: 500}
+        healthy: {type: integer, minimum: 0, maximum: 500}
+        idle: {type: integer, minimum: 0, maximum: 500}
+        degraded: {type: integer, minimum: 0, maximum: 500}
+        unknown: {type: integer, minimum: 0, maximum: 500}
     FleetNotificationRequest:
       type: object
       additionalProperties: false

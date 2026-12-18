@@ -17,6 +17,7 @@ from boto3.dynamodb.types import TypeSerializer
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from .core_health import project_observation
 from .models import (
     FleetError,
     cursor_decode,
@@ -305,9 +306,15 @@ class Store:
 
         threshold = stale_after_seconds() * 1000
         same_revision = state.get("registration_rev") == item["rev"]
+        status_stale = (
+            not same_revision
+            or not item["enabled"]
+            or state.get("health") in {"unreachable", "identity_mismatch", "incompatible"}
+            or now - int(state.get("status_success_ms", 0)) > threshold
+        )
         return {
             "agent": public_registration(item),
-            "observation": state or None,
+            "observation": project_observation(state, item, now, status_stale) or None,
             "detections": Detections(self).status(item)
             if installed()
             else {
@@ -315,10 +322,7 @@ class Store:
                 "enabled": False,
                 "stale": True,
             },
-            "status_stale": not same_revision
-            or not item["enabled"]
-            or state.get("health") in {"unreachable", "identity_mismatch", "incompatible"}
-            or now - int(state.get("status_success_ms", 0)) > threshold,
+            "status_stale": status_stale,
             "runtime_stale": not same_revision
             or not item["enabled"]
             or state.get("health") != "healthy"

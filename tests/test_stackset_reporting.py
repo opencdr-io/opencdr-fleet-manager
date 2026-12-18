@@ -41,6 +41,19 @@ def _grants(resources, role_name):
     return policy["PolicyDocument"]["Statement"]
 
 
+@pytest.mark.parametrize("admin", [HOST, ADMIN])
+def test_reporting_defaults_to_inventory_without_drift_permissions(admin):
+    resources = build(_manifest(admin), BOOTSTRAP, OBSERVER)["Resources"]
+    assert {"Drift", "DriftPermission"}.isdisjoint(resources)
+    assert resources["Inventory"]["Properties"]["State"] == "ENABLED"
+    env = resources["Collector"]["Properties"]["Environment"]["Variables"]
+    assert env["DRIFT_ENABLED"] == "false"
+    assert _grants(resources, "CollectorRole")[0]["Action"] == [
+        "cloudformation:DescribeStackSet",
+        "cloudformation:ListStackInstances",
+    ]
+
+
 def test_one_reader_and_one_private_object():
     stack = build(_manifest(), BOOTSTRAP, OBSERVER)
     resources = stack["Resources"]
