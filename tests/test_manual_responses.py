@@ -425,3 +425,287 @@ def test_mismatched_capabilities_prevent_rollback(service, change):
     result = handlers.api(event("rollback", command("rollback")), CONTEXT)
     assert result["statusCode"] == 502
     assert client.open.call_count == 1
+
+
+def operator_event(verb, data, access="responder"):
+    item = event(verb, data, access)
+    item["path"] = item["path"].replace("/manual-responses/", "/manual-requests/")
+    return item
+
+
+LOOKUP = {**BASE, "request_id": "a" * 64}
+PREPARE = {
+    **LOOKUP,
+    "operation": "execute",
+    "original_request_id": None,
+    "detection_id": "event",
+    "choice": "created-key",
+}
+REVIEWED = {**LOOKUP, "review_digest": "c" * 64}
+REVIEW = {
+    **PREPARE,
+    **REVIEWED,
+    "user_name": "test-user",
+    "key_suffix": "ZZZZ",
+    "require_peer": True,
+    "expires_at": 1900000000,
+    "state": "awaiting_approval",
+    "verified": False,
+    "reversible": False,
+}
+
+
+def grant_template(filename):
+    return yaml.load((ROOT / "infra" / filename).read_text(), Loader=Loader)
+
+
+@pytest.mark.parametrize(
+    "filename,caller,relay_name",
+    [
+        ("manual-response-grant.yml", "PlatformResponder", "FleetManualResponse"),
+        ("manual-operator-grant.yml", "OperatorCaller", "OperatorRelay"),
+    ],
+)
+def test_grant_repin_replaces_caller_and_relay(filename, caller, relay_name):
+    template = grant_template(filename)
+    source = template["Resources"][caller]["Properties"]
+    target = template["Resources"][relay_name]["Properties"]
+    assert "RoleName" not in source
+    path = source["Path"]["Sub"]
+    fields = {
+        "WorkspaceId": 64,
+        "FleetApiId": 10,
+        "FleetStage": 96,
+        "AgentId": 63,
+        "RegistrationRevision": 19,
+        "CoreAccountId": 12,
+        "CoreApiId": 10,
+        "CoreRegion": 20,
+        "CoreStage": 96,
+    }
+    if caller == "OperatorCaller":
+        fields.update(Purpose=9, OperatorRoleId=21)
+    for name, size in fields.items():
+        assert "$" + "{" + name + "}" in path
+        if name in ("CoreStage", "FleetStage", "CoreRegion"):
+            assert template["Parameters"][name]["MaxLength"] <= size
+    assert len(Template(path).substitute({k: "x" * n for k, n in fields.items()})) + 64 <= 512
+    assert "$" + "{" + caller + ".RoleId}" in target["RoleName"]["Sub"]
+
+
+def test_operator_grant_is_single_principal_and_enforces_purpose_on_both_hops():
+    template = grant_template("manual-operator-grant.yml")
+    assert template["Parameters"]["Purpose"]["AllowedValues"] == ["requester", "peer"]
+    assert template["Conditions"]["IsRequester"] == {"Equals": [{"Ref": "Purpose"}, "requester"]}
+    resources = template["Resources"]
+    assert set(resources) == {"OperatorCaller", "OperatorRelay"}
+    for role, path in [
+        (
+            "OperatorCaller",
+            "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}"
+            "/POST/management/responder/v1/agents/${AgentId}/manual-requests/",
+        ),
+        (
+            "OperatorRelay",
+            "arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}"
+            "/POST/management/responder/v1/manual-requests/",
+        ),
+    ]:
+        props = resources[role]["Properties"]
+        [trust] = props["AssumeRolePolicyDocument"]["Statement"]
+        assert trust["Action"] == "sts:AssumeRole" and trust["Effect"] == "Allow"
+        if role == "OperatorCaller":
+            assert trust["Principal"] == {"AWS": {"Ref": "OperatorRoleArn"}}
+            assert trust["Condition"] == {
+                "StringLike": {"aws:userid": {"Sub": "${OperatorRoleId}:*"}}
+            }
+        else:
+            assert trust["Principal"] == {"AWS": {"Ref": "FleetResponderLambdaRoleArn"}}
+            conditions = trust["Condition"]["StringEquals"]
+            assert conditions["aws:PrincipalAccount"] == {"Ref": "AWS::AccountId"}
+            assert conditions["sts:ExternalId"]["Sub"] == (
+                "ocdr-operator-v1:${OperatorCaller.RoleId}:${WorkspaceId}:${FleetApiId}:"
+                "${FleetStage}:${AgentId}:${RegistrationRevision}:${CoreAccountId}:"
+                "${CoreApiId}:${CoreRegion}:${CoreStage}"
+            )
+        assert "ManagedPolicyArns" not in props
+        [policy] = props["Policies"]
+        [allow] = policy["PolicyDocument"]["Statement"]
+        assert set(allow) == {"Effect", "Action", "Resource"}
+        assert allow["Effect"] == "Allow" and allow["Action"] == "execute-api:Invoke"
+        condition, requester, peer = allow["Resource"]["If"]
+        assert condition == "IsRequester"
+        assert requester == [{"Sub": path + word} for word in ("prepare", "execute", "status")]
+        assert peer == [{"Sub": path + word} for word in ("approve", "status")]
+
+
+@pytest.mark.parametrize("verb", ["prepare", "approve", "execute", "status"])
+def test_operator_rejects_proxy_delegation_and_other_tiers(service, monkeypatch, verb):
+    store, sts, client = service
+    with pytest.raises(FleetError, match="unsupported_core_route"):
+        agent.route("POST", "/v1/manual-requests/" + verb)
+    data = {"prepare": PREPARE, "status": LOOKUP}.get(verb, REVIEWED)
+    token = relay.CURRENT.set(object())
+    try:
+        assert handlers.api(operator_event(verb, data), CONTEXT)["statusCode"] == 403
+    finally:
+        relay.CURRENT.reset(token)
+    for tier in ("observer", "integration", "operator", "administrator", "triage"):
+        monkeypatch.setenv("FLEET_MANAGEMENT_ACCESS", tier)
+        assert handlers.api(operator_event(verb, data, tier), CONTEXT)["statusCode"] == 403
+    store.get_agent.assert_not_called()
+    sts.assume_role.assert_not_called()
+    client.open.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "verb,data",
+    [
+        ("prepare", {**PREPARE, "actor_id": "c" * 64}),
+        ("prepare", {**PREPARE, "approver_id": "d" * 64}),
+        ("prepare", {**PREPARE, "access_key_id": "AKIA" + "Z" * 16}),
+        ("prepare", {**PREPARE, "user_name": "someone"}),
+        ("prepare", {**PREPARE, "operation": "rollback"}),
+        ("prepare", {**PREPARE, "operation": "rollback", "original_request_id": "a" * 64}),
+        ("prepare", {**PREPARE, "choice": "unknown"}),
+        ("prepare", {**PREPARE, "agent_id": "another"}),
+        ("approve", {**REVIEWED, "approver_id": "c" * 64}),
+        ("approve", LOOKUP),
+        ("execute", command()),
+        ("execute", {**REVIEWED, "review_digest": "other"}),
+        ("status", REVIEWED),
+    ],
+)
+def test_operator_rejects_asserted_identity_or_target(service, verb, data):
+    _, sts, client = service
+    assert handlers.api(operator_event(verb, data), CONTEXT)["statusCode"] == 400
+    sts.assume_role.assert_not_called()
+    client.open.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["execute", "rollback"])
+def test_operator_pins_requester_and_peer_independently(service, operation):
+    store, sts, client = service
+    original = None if operation == "execute" else "b" * 64
+    data = {**PREPARE, "operation": operation, "original_request_id": original}
+    peer = "AROA" + "B" * 17
+    for verb, payload, caller, state in (
+        ("prepare", data, ROLE, "awaiting_approval"),
+        ("status", LOOKUP, peer, "awaiting_approval"),
+        ("approve", REVIEWED, peer, "ready"),
+        ("execute", REVIEWED, ROLE, "succeeded"),
+        ("status", LOOKUP, ROLE, "succeeded"),
+    ):
+        item = operator_event(verb, payload)
+        item["requestContext"]["identity"]["caller"] = caller + ":session"
+        expected = {
+            **REVIEW,
+            **data,
+            "state": state,
+            "verified": state == "succeeded",
+            "reversible": state == "succeeded" and operation == "execute",
+        }
+        client.open.return_value = response(expected)
+        result = handlers.api(item, CONTEXT)
+        assert result["statusCode"] == 200
+        assert json.loads(result["body"]) == expected
+        grant = sts.assume_role.call_args.kwargs
+        assert grant["RoleArn"] == f"arn:aws:iam::{FLEET}:role/ocdr-fleet-operator-{caller}"
+        assert grant["ExternalId"] == (
+            f"ocdr-operator-v1:{caller}:{BASE['workspace_id']}:test123456:dev:"
+            "app:3:111122223333:core123456:us-east-2:prod"
+        )
+        sent = client.open.call_args.args[0]
+        assert sent.full_url == URL + "/management/responder/v1/manual-requests/" + verb
+        assert (
+            sent.get_method() == "POST" and "Credential=synthetic/" in sent.headers["Authorization"]
+        )
+        assert json.loads(sent.data) == payload
+    assert client.open.call_count == 5
+    store.credentials.assert_not_called()
+    store.enqueue.assert_not_called()
+
+
+def test_operator_fails_closed_on_revocation_and_lost_ack(service):
+    store, sts, client = service
+    item = operator_event("execute", REVIEWED)
+    store.get_agent.side_effect = [{**RECORD, "enabled": False}]
+    assert handlers.api(item, CONTEXT)["statusCode"] == 409
+    sts.assume_role.assert_not_called()
+    store.get_agent.side_effect = [RECORD, {**RECORD, "rev": 4}]
+    assert handlers.api(item, CONTEXT)["statusCode"] == 409
+    client.open.assert_not_called()
+    store.get_agent.side_effect = None
+    client.open.side_effect = [TimeoutError("private"), response({**REVIEW, "state": "pending"})]
+    result = handlers.api(item, CONTEXT)
+    assert result["statusCode"] == 502 and "private" not in result["body"]
+    status = handlers.api(operator_event("status", LOOKUP), CONTEXT)
+    assert json.loads(status["body"])["state"] == "pending"
+    assert [call.args[0].full_url.rsplit("/", 1)[-1] for call in client.open.call_args_list] == [
+        "execute",
+        "status",
+    ]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"request_id": "f" * 64},
+        {"review_digest": "d" * 64},
+        {"workspace_id": "0" * 64},
+        {"access_key_id": "secret"},
+        {"state": "succeeded"},
+        {"verified": True},
+        {"state": "unknown", "reversible": True},
+        {"key_suffix": "ABC"},
+        {"require_peer": 1},
+    ],
+)
+def test_operator_receipts_are_strict_and_redacted(service, patch):
+    _, _, client = service
+    client.open.return_value = response({**REVIEW, **patch})
+    result = handlers.api(operator_event("execute", REVIEWED), CONTEXT)
+    assert result["statusCode"] == 502 and "secret" not in result["body"]
+
+
+def test_operator_schema_matches_routes_and_closed_request_shapes():
+    doc = yaml.safe_load((ROOT / "openapi.yml").read_text())
+    path = "/management/responder/v1/agents/{agent_id}/manual-requests/{operation}"
+    [verb] = doc["paths"][path]
+    assert verb == "post"
+    _, op = doc["paths"][path][verb]["parameters"]
+    assert op["schema"]["enum"] == list(relay.REQUEST_OPERATIONS)
+    for name, example in (
+        ("ManualRequestPrepare", PREPARE),
+        ("ManualRequestDecision", REVIEWED),
+        ("ManualResponseLookup", LOOKUP),
+        ("ManualRequestReceipt", REVIEW),
+    ):
+        schema = doc["components"]["schemas"][name]
+        assert set(schema["required"]) == set(schema["properties"]) == set(example)
+        assert schema["additionalProperties"] is False
+
+
+def test_operator_denied_grant_never_falls_back_to_trusted_workspace(service):
+    store, sts, client = service
+    sts.assume_role.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "private"}}, "AssumeRole"
+    )
+    result = handlers.api(operator_event("approve", REVIEWED), CONTEXT)
+    assert result["statusCode"] == 403 and "private" not in result["body"]
+    sts.assume_role.assert_called_once()
+    assert sts.assume_role.call_args.kwargs["RoleArn"].endswith("/ocdr-fleet-operator-" + ROLE)
+    store.credentials.assert_not_called()
+    client.open.assert_not_called()
+
+
+def test_operator_does_not_claim_success_after_revision_changed(service):
+    store, _, client = service
+    store.get_agent.side_effect = [RECORD, RECORD, {**RECORD, "rev": 4}]
+    client.open.return_value = response(
+        {**REVIEW, "require_peer": False, "state": "succeeded", "verified": True}
+    )
+    result = handlers.api(operator_event("execute", REVIEWED), CONTEXT)
+    assert result["statusCode"] == 502
+    assert json.loads(result["body"])["error_code"] == "manual_result_unconfirmed"
+    client.open.assert_called_once()

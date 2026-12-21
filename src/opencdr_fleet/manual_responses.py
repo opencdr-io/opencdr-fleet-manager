@@ -23,7 +23,24 @@ from .agent import NoRedirect
 from .models import FleetError, agent_id, json_text
 
 OPERATIONS = ("capabilities", "execute", "status", "rollback")
+REQUEST_OPERATIONS = ("prepare", "approve", "execute", "status")
 BASE = {"version", "workspace_id", "agent_id", "account_id", "region", "stage"}
+REQUEST = BASE | {"request_id"}
+TARGET = {"operation", "detection_id", "choice", "original_request_id"}
+REVIEW = (
+    REQUEST
+    | TARGET
+    | {
+        "user_name",
+        "key_suffix",
+        "review_digest",
+        "expires_at",
+        "require_peer",
+        "state",
+        "verified",
+        "reversible",
+    }
+)
 COMMAND = {
     "request_id",
     "original_request_id",
@@ -50,7 +67,23 @@ def _strict_object(pairs):
     return dict(pairs)
 
 
-def _payload(event, name, operation):
+def _operator_target(data):
+    original = data["original_request_id"]
+    return (
+        _matches(data["detection_id"], r"[!-~]{1,512}")
+        and data["choice"] in ("created-key", "actor-key")
+        and (
+            (data["operation"] == "execute" and original is None)
+            or (
+                data["operation"] == "rollback"
+                and _matches(original, HEX)
+                and original != data["request_id"]
+            )
+        )
+    )
+
+
+def _payload(event, name, operation, *, operator=False):
     raw = event.get("body")
     if (
         event.get("queryStringParameters")
@@ -65,8 +98,14 @@ def _payload(event, name, operation):
     except (ValueError, RecursionError):
         raise FleetError("invalid_manual_request") from None
     fields = BASE
-    if operation == "status":
-        fields = BASE | {"request_id"}
+    if operator:
+        fields = REQUEST
+        if operation == "prepare":
+            fields = REQUEST | TARGET
+        elif operation in ("approve", "execute"):
+            fields = REQUEST | {"review_digest"}
+    elif operation == "status":
+        fields = REQUEST
     elif operation in ("execute", "rollback"):
         fields = BASE | COMMAND
     if (
@@ -82,7 +121,12 @@ def _payload(event, name, operation):
         or (operation != "capabilities" and not _matches(data["request_id"], HEX))
     ):
         raise FleetError("invalid_manual_request")
-    if operation in ("execute", "rollback"):
+    if operator:
+        if (operation == "prepare" and not _operator_target(data)) or (
+            operation in ("approve", "execute") and not _matches(data["review_digest"], HEX)
+        ):
+            raise FleetError("invalid_manual_request")
+    elif operation in ("execute", "rollback"):
         original, peer = data["original_request_id"], data["approver_id"]
         if (
             not _matches(data["detection_id"], r"[!-~]{1,512}")
@@ -101,8 +145,8 @@ def _payload(event, name, operation):
     return data
 
 
-def _grant(event, data, record):
-    """Derive the exact STS audience in infra/manual-response-grant.yml. No caller role input."""
+def _grant(event, data, record, *, operator=False):
+    """Select the isolated grant namespace from the route, never from caller input."""
     context = event.get("requestContext") or {}
     principal = iam_principal(context.get("identity") or {})
     account = os.environ["SECURITY_ACCOUNT_ID"]
@@ -117,6 +161,10 @@ def _grant(event, data, record):
     ):
         raise FleetError("manual_grant_required", 403)
     role_id = principal.split(":")[-1]
+    # Each requester or peer has a different OperatorCaller and OperatorRelay.
+    # Both roles allow only that purpose's verbs. Core pins the relay's immutable ID.
+    if operator and not _matches(role_id, r"AROA[A-Z0-9]{17}"):
+        raise FleetError("manual_grant_required", 403)
     if (
         record.get("enabled") is not True
         or record.get("auth_mode") != "iam"
@@ -138,7 +186,7 @@ def _grant(event, data, record):
         raise FleetError("invalid_manual_endpoint", 409)
     audience = ":".join(
         (
-            "ocdr-v1",
+            "ocdr-operator-v1" if operator else "ocdr-v1",
             role_id,
             data["workspace_id"],
             api_id,
@@ -151,7 +199,8 @@ def _grant(event, data, record):
             data["stage"],
         )
     )
-    return f"arn:aws:iam::{account}:role/ocdr-fleet-response-{role_id}", audience
+    namespace = "operator" if operator else "response"
+    return f"arn:aws:iam::{account}:role/ocdr-fleet-{namespace}-{role_id}", audience
 
 
 def _assume(role, audience):
@@ -174,8 +223,9 @@ def _assume(role, audience):
         raise FleetError("manual_grant_unavailable", 503) from None
 
 
-def _post(record, credentials, operation, data):
-    url = record["api_url"] + "/management/responder/v1/manual-responses/" + operation
+def _post(record, credentials, operation, data, *, operator=False):
+    route = "manual-requests" if operator else "manual-responses"
+    url = record["api_url"] + f"/management/responder/v1/{route}/{operation}"
     raw = json_text(data).encode()
     signed = AWSRequest(
         method="POST", url=url, data=raw, headers={"Content-Type": "application/json"}
@@ -230,19 +280,56 @@ def _receipt(data, operation, value):
     return value
 
 
-def handle(store, event, name, operation):
+def _operator_receipt(data, operation, value):
+    # Match every submitted field, including the review digest for approval/execution.
+    # A response must never include raw key IDs or caller-provided principals.
+    if (
+        not isinstance(value, dict)
+        or set(value) != REVIEW
+        or type(value["version"]) is not int
+        or any(value[key] != expected for key, expected in data.items())
+        or not _operator_target(value)
+        or not _matches(value["user_name"], r"[a-zA-Z0-9_+=,.@-]{1,64}")
+        or not _matches(value["key_suffix"], r"[A-Z0-9]{4}")
+        or not _matches(value["review_digest"], HEX)
+        or type(value["expires_at"]) is not int
+        or value["expires_at"] <= 0
+        or type(value["require_peer"]) is not bool
+        or (
+            (operation == "approve" or value["state"] == "awaiting_approval")
+            and not value["require_peer"]
+        )
+        or value["state"]
+        not in (
+            "awaiting_approval",
+            "ready",
+            "pending",
+            "succeeded",
+            "unknown",
+            "failed",
+            "expired",
+        )
+        or value["verified"] is not (value["state"] == "succeeded")
+        or type(value["reversible"]) is not bool
+        or (value["reversible"] and (not value["verified"] or value["operation"] != "execute"))
+    ):
+        raise FleetError("invalid_manual_receipt", 502)
+    return value
+
+
+def handle(store, event, name, operation, *, operator=False):
     if (
         os.getenv("FLEET_MANAGEMENT_ACCESS") != "responder"
         or CURRENT.get() is not None
         or event.get("httpMethod") != "POST"
-        or operation not in OPERATIONS
+        or operation not in (REQUEST_OPERATIONS if operator else OPERATIONS)
     ):
         raise FleetError("manual_responder_only", 403)
-    data = _payload(event, agent_id(name), operation)
+    data = _payload(event, agent_id(name), operation, operator=operator)
     record = store.get_agent(name)
-    grant = _grant(event, data, record)
+    grant = _grant(event, data, record, operator=operator)
     credentials = _assume(*grant)
-    if operation in ("execute", "rollback"):
+    if not operator and operation in ("execute", "rollback"):
         identity = {key: data[key] for key in BASE}
         capabilities = _receipt(
             identity, "capabilities", _post(record, credentials, "capabilities", identity)
@@ -250,13 +337,16 @@ def handle(store, event, name, operation):
         if capabilities["require_peer"] and not data["approver_id"]:
             raise FleetError("manual_peer_required", 403)
     # Use strongly consistent registry reads before acting and before reporting.
-    if _grant(event, data, store.get_agent(name)) != grant:
+    if _grant(event, data, store.get_agent(name), operator=operator) != grant:
         raise FleetError("manual_registration_changed", 409)
     if "expires_at" in data and data["expires_at"] <= time.time():
         raise FleetError("manual_command_expired", 409)
-    result = _receipt(data, operation, _post(record, credentials, operation, data))
+    receipt = _operator_receipt if operator else _receipt
+    result = receipt(
+        data, operation, _post(record, credentials, operation, data, operator=operator)
+    )
     try:
-        current = _grant(event, data, store.get_agent(name))
+        current = _grant(event, data, store.get_agent(name), operator=operator)
     except (FleetError, ClientError, BotoCoreError):
         raise FleetError("manual_result_unconfirmed", 502) from None
     if current != grant:

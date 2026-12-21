@@ -19,6 +19,7 @@ Parameters:
     AllowedPattern: '[a-z0-9]{10}'
   FleetStage:
     Type: String
+    MaxLength: 96
     AllowedPattern: '[A-Za-z0-9_-]{1,128}'
   FleetResponderLambdaRoleArn:
     Type: String
@@ -38,14 +39,19 @@ Parameters:
     AllowedPattern: '[a-z0-9]{10}'
   CoreRegion:
     Type: String
+    MaxLength: 20
     AllowedPattern: '[a-z]{2}-[a-z]+-[0-9]'
   CoreStage:
     Type: String
+    MaxLength: 96
     AllowedPattern: '[A-Za-z0-9_-]{1,128}'
 Resources:
   PlatformResponder:
     Type: AWS::IAM::Role
     Properties:
+      # Path changes replace this generated role. Its new RoleId also replaces the
+      # relay, so approvals bound to an old grant cannot follow a repinned agent.
+      Path: !Sub '/ocdr/${WorkspaceId}/${FleetApiId}/${FleetStage}/${AgentId}/${RegistrationRevision}/${CoreAccountId}/${CoreApiId}/${CoreRegion}/${CoreStage}/'
       Description: One workspace can request manual responses on one Fleet agent.
       AssumeRolePolicyDocument:
         Version: '2012-10-17'

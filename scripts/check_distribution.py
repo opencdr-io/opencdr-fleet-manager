@@ -32,6 +32,7 @@ def main():
         "serverless.yml",
         "infra/platform-connection.json",
         "infra/manual-response-grant.yml",
+        "infra/manual-operator-grant.yml",
         "docs/manual-responses.md",
         "scripts/merge_platform_connection.py",
         "scripts/platform-connection-rules.js",

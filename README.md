@@ -294,6 +294,10 @@ request an access-key disablement or a verified rollback on one registered Core.
 Fleet relays the request. Core checks the target and reports the result.
 The observer connection stays read-only.
 
+For API and MCP clients, [configure separate IAM operator grants](docs/manual-responses.md#iam-operators).
+The requester reviews the Core target and executes the response. When required,
+a different operator approves the review. Rollback follows the same process.
+
 ## Operational cases (P2 candidate)
 
 The local candidate adds shared operational cases: Core owns standalone cases,

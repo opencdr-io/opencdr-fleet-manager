@@ -172,6 +172,13 @@ def dispatch(event, store):
         from .manual_responses import handle
 
         return handle(store, event, manual[1], manual[2])
+    operator_request = re.fullmatch(
+        r"/v1/agents/([a-z0-9-]+)/manual-requests/(prepare|approve|execute|status)", path
+    )
+    if operator_request:
+        from .manual_responses import handle
+
+        return handle(store, event, operator_request[1], operator_request[2], operator=True)
     if path == "/v1/notifications" or path.startswith("/v1/notifications/"):
         from .notifications import handle
 
