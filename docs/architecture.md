@@ -53,6 +53,26 @@ Snapshot pagination binds the agent, resource kind and generation into its curso
 an old cursor can continue a retained snapshot after another poll completes.
 Missing chunks or checksum failures are errors, not empty configuration.
 
+## Per-Core Lambda health
+
+`GET /management/observer/v1/agents` includes an optional
+`items[].observation.report.lambda_health` summary from each verified Core.
+The existing status request carries this information even when Fleet reuses a
+configuration snapshot. Fleet never needs to invoke member functions directly.
+
+A Core can report successfully while one of its functions is degraded.
+`observation.health` describes the Fleet poll. The separate `lambda_health.state`
+describes Core's observations over 15 minutes. Any degraded function makes the
+summary degraded. Missing evidence or no healthy functions makes the remaining
+summaries unknown. Idle functions are configured but have no observed traffic.
+
+Fleet validates the identity, timestamp, counts and state. It omits the summary
+after 12 minutes, when the agent status expires, when a status check fails,
+or when a registration changes. An omitted summary means current function
+health is unavailable. Older Core versions can still report their status.
+The summary contains only counts and timing information, with no function
+names, environment variables, logs or event data.
+
 ## Scheduling and consistency
 
 A one-minute EventBridge rule invokes a dispatcher. Registry pages use a GSI,

@@ -1,0 +1,116 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One independently authenticated IAM requester or peer for one Fleet registration.
+Parameters:
+  Purpose:
+    Type: String
+    AllowedValues: [requester, peer]
+  OperatorRoleArn:
+    Type: String
+    Description: Dedicated IAM operator role. Use a different source role for each person.
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+'
+  OperatorRoleId:
+    Type: String
+    Description: Unique IAM role ID of OperatorRoleArn, without the session name.
+    AllowedPattern: 'AROA[A-Z0-9]{17}'
+  WorkspaceId:
+    Type: String
+    AllowedPattern: '[a-f0-9]{64}'
+  FleetApiId:
+    Type: String
+    AllowedPattern: '[a-z0-9]{10}'
+  FleetStage:
+    Type: String
+    MaxLength: 96
+    AllowedPattern: '[A-Za-z0-9_-]{1,128}'
+  FleetResponderLambdaRoleArn:
+    Type: String
+    Description: ManagementResponderRoleArn from the Fleet stack in this account and Region.
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+'
+  AgentId:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9-]{0,62}'
+  RegistrationRevision:
+    Type: String
+    AllowedPattern: '[1-9][0-9]{0,18}'
+  CoreAccountId:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+  CoreApiId:
+    Type: String
+    AllowedPattern: '[a-z0-9]{10}'
+  CoreRegion:
+    Type: String
+    MaxLength: 20
+    AllowedPattern: '[a-z]{2}-[a-z]+-[0-9]'
+  CoreStage:
+    Type: String
+    MaxLength: 96
+    AllowedPattern: '[A-Za-z0-9_-]{1,128}'
+Conditions:
+  IsRequester: !Equals [!Ref Purpose, requester]
+Resources:
+  OperatorCaller:
+    Type: AWS::IAM::Role
+    Properties:
+      # Replacing the operator, purpose or registration replaces both IAM identities.
+      Path: !Sub '/ocdr/${Purpose}/${OperatorRoleId}/${WorkspaceId}/${FleetApiId}/${FleetStage}/${AgentId}/${RegistrationRevision}/${CoreAccountId}/${CoreApiId}/${CoreRegion}/${CoreStage}/'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal:
+              AWS: !Ref OperatorRoleArn
+            Condition:
+              StringLike:
+                aws:userid: !Sub '${OperatorRoleId}:*'
+      Policies:
+        - PolicyName: OneFleetAgent
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: execute-api:Invoke
+                Resource: !If
+                  - IsRequester
+                  - - !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}/POST/management/responder/v1/agents/${AgentId}/manual-requests/prepare'
+                    - !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}/POST/management/responder/v1/agents/${AgentId}/manual-requests/execute'
+                    - !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}/POST/management/responder/v1/agents/${AgentId}/manual-requests/status'
+                  - - !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}/POST/management/responder/v1/agents/${AgentId}/manual-requests/approve'
+                    - !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}/POST/management/responder/v1/agents/${AgentId}/manual-requests/status'
+  OperatorRelay:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'ocdr-fleet-operator-${OperatorCaller.RoleId}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal:
+              AWS: !Ref FleetResponderLambdaRoleArn
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
+                sts:ExternalId: !Sub 'ocdr-operator-v1:${OperatorCaller.RoleId}:${WorkspaceId}:${FleetApiId}:${FleetStage}:${AgentId}:${RegistrationRevision}:${CoreAccountId}:${CoreApiId}:${CoreRegion}:${CoreStage}'
+      Policies:
+        - PolicyName: OneCoreDeployment
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: execute-api:Invoke
+                Resource: !If
+                  - IsRequester
+                  - - !Sub 'arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}/POST/management/responder/v1/manual-requests/prepare'
+                    - !Sub 'arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}/POST/management/responder/v1/manual-requests/execute'
+                    - !Sub 'arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}/POST/management/responder/v1/manual-requests/status'
+                  - - !Sub 'arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}/POST/management/responder/v1/manual-requests/approve'
+                    - !Sub 'arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}/POST/management/responder/v1/manual-requests/status'
+Outputs:
+  OperatorCallerArn:
+    Value: !GetAtt OperatorCaller.Arn
+  OperatorRelayArn:
+    Value: !GetAtt OperatorRelay.Arn
+  OperatorRelayPrincipal:
+    Value: !Sub 'aws:${AWS::AccountId}:${OperatorRelay.RoleId}'

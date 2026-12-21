@@ -133,7 +133,7 @@ def _schedule(resources, name, expression, payload):
     }
 
 
-def build(manifest, bootstrap_arn, observer_arn, drift_enabled=True):
+def build(manifest, bootstrap_arn, observer_arn, drift_enabled=False):
     """Return a CloudFormation template. Pass ExternalId separately at deployment."""
     if not isinstance(drift_enabled, bool):
         raise ValueError("drift_enabled must be a boolean")
@@ -342,6 +342,9 @@ def installer_blueprint():
         fixture,
         "arn:aws:iam::444444444444:role/Bootstrap",
         "arn:aws:iam::111111111111:role/Observer",
+        # The portable blueprint must still recognize older, approved reporting stacks.
+        # ocdr strips the drift rule, its invocation permission and IAM grant by default.
+        drift_enabled=True,
     )
     del result["Parameters"]
     result["Conditions"]["IsFleetHost"]["Fn::And"][0]["Fn::Equals"][1] = "@account"

@@ -1,0 +1,114 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Separate manual-response authority for one workspace and one registered Core revision.
+Parameters:
+  ResponderBootstrapRoleArn:
+    Type: String
+    Description: Separate Control Plane responder bootstrap role. Never use the observer.
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+'
+  ResponderExternalId:
+    Type: String
+    NoEcho: true
+    AllowedPattern: '[A-Za-z0-9_+=,.@:/-]{2,1224}'
+  WorkspaceId:
+    Type: String
+    Description: Workspace response binding supplied by the Control Plane.
+    AllowedPattern: '[a-f0-9]{64}'
+  FleetApiId:
+    Type: String
+    Description: FleetManagerApiId from the Fleet stack in this account and Region.
+    AllowedPattern: '[a-z0-9]{10}'
+  FleetStage:
+    Type: String
+    MaxLength: 96
+    AllowedPattern: '[A-Za-z0-9_-]{1,128}'
+  FleetResponderLambdaRoleArn:
+    Type: String
+    Description: ManagementResponderRoleArn from that Fleet stack.
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+'
+  AgentId:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9-]{0,62}'
+  RegistrationRevision:
+    Type: String
+    AllowedPattern: '[1-9][0-9]{0,18}'
+  CoreAccountId:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+  CoreApiId:
+    Type: String
+    AllowedPattern: '[a-z0-9]{10}'
+  CoreRegion:
+    Type: String
+    MaxLength: 20
+    AllowedPattern: '[a-z]{2}-[a-z]+-[0-9]'
+  CoreStage:
+    Type: String
+    MaxLength: 96
+    AllowedPattern: '[A-Za-z0-9_-]{1,128}'
+Resources:
+  PlatformResponder:
+    Type: AWS::IAM::Role
+    Properties:
+      # Path changes replace this generated role. Its new RoleId also replaces the
+      # relay, so approvals bound to an old grant cannot follow a repinned agent.
+      Path: !Sub '/ocdr/${WorkspaceId}/${FleetApiId}/${FleetStage}/${AgentId}/${RegistrationRevision}/${CoreAccountId}/${CoreApiId}/${CoreRegion}/${CoreStage}/'
+      Description: One workspace can request manual responses on one Fleet agent.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal:
+              AWS: !Ref ResponderBootstrapRoleArn
+            Condition:
+              StringEquals:
+                sts:ExternalId: !Ref ResponderExternalId
+      Policies:
+        - PolicyName: OneFleetAgent
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: execute-api:Invoke
+                Resource:
+                  - !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}/POST/management/responder/v1/agents/${AgentId}/manual-responses/capabilities'
+                  - !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}/POST/management/responder/v1/agents/${AgentId}/manual-responses/execute'
+                  - !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}/POST/management/responder/v1/agents/${AgentId}/manual-responses/status'
+                  - !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FleetApiId}/${FleetStage}/POST/management/responder/v1/agents/${AgentId}/manual-responses/rollback'
+  FleetManualResponse:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'ocdr-fleet-response-${PlatformResponder.RoleId}'
+      Description: Only this Fleet responder Lambda can relay to the selected Core API.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal:
+              AWS: !Ref FleetResponderLambdaRoleArn
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
+                sts:ExternalId: !Sub 'ocdr-v1:${PlatformResponder.RoleId}:${WorkspaceId}:${FleetApiId}:${FleetStage}:${AgentId}:${RegistrationRevision}:${CoreAccountId}:${CoreApiId}:${CoreRegion}:${CoreStage}'
+      Policies:
+        - PolicyName: OneCoreDeployment
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: execute-api:Invoke
+                Resource:
+                  - !Sub 'arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}/POST/management/responder/v1/manual-responses/capabilities'
+                  - !Sub 'arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}/POST/management/responder/v1/manual-responses/execute'
+                  - !Sub 'arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}/POST/management/responder/v1/manual-responses/status'
+                  - !Sub 'arn:aws:execute-api:${CoreRegion}:${CoreAccountId}:${CoreApiId}/${CoreStage}/POST/management/responder/v1/manual-responses/rollback'
+Outputs:
+  PlatformResponderRoleArn:
+    Value: !GetAtt PlatformResponder.Arn
+  FleetManualResponseRoleArn:
+    Value: !GetAtt FleetManualResponse.Arn
+  FleetManualResponseRoleId:
+    Value: !GetAtt FleetManualResponse.RoleId
+  FleetManualResponsePrincipal:
+    Value: !Sub 'aws:${AWS::AccountId}:${FleetManualResponse.RoleId}'

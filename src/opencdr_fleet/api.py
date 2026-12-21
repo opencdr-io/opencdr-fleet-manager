@@ -165,6 +165,20 @@ def dispatch(event, store):
     method, path = event.get("httpMethod", ""), event.get("path", "")
     query = event.get("queryStringParameters") or {}
     params = event.get("pathParameters") or {}
+    manual = re.fullmatch(
+        r"/v1/agents/([a-z0-9-]+)/manual-responses/(capabilities|execute|status|rollback)", path
+    )
+    if manual:
+        from .manual_responses import handle
+
+        return handle(store, event, manual[1], manual[2])
+    operator_request = re.fullmatch(
+        r"/v1/agents/([a-z0-9-]+)/manual-requests/(prepare|approve|execute|status)", path
+    )
+    if operator_request:
+        from .manual_responses import handle
+
+        return handle(store, event, operator_request[1], operator_request[2], operator=True)
     if path == "/v1/notifications" or path.startswith("/v1/notifications/"):
         from .notifications import handle
 
@@ -437,6 +451,7 @@ def dispatch(event, store):
             "mode": "observed-state-and-explicit-forwarding",
             "capabilities": {
                 "iam_management": True,
+                "core_lambda_health": "1.0.0",
                 "notifications": "1.0.0" if os.getenv("NOTIFICATION_TABLE") else False,
                 "rule_contract": RULE_CONTRACT_VERSION,
                 "supported_rule_contract_versions": list(SUPPORTED_RULE_CONTRACT_VERSIONS),

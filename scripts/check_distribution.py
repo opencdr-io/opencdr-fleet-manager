@@ -14,7 +14,14 @@ def main():
         raise SystemExit("Expected exactly one wheel and one source distribution")
     with zipfile.ZipFile(wheels[0]) as archive:
         wheel_files = set(archive.namelist())
-    if not {"opencdr_fleet/handlers.py", "opencdr_fleet/__init__.py"} <= wheel_files:
+    if (
+        not {
+            "opencdr_fleet/handlers.py",
+            "opencdr_fleet/manual_responses.py",
+            "opencdr_fleet/__init__.py",
+        }
+        <= wheel_files
+    ):
         raise SystemExit("Wheel is missing service runtime modules")
     if not any(name.endswith("/licenses/LICENSE") for name in wheel_files):
         raise SystemExit("Wheel is missing the Mozilla license")
@@ -24,6 +31,9 @@ def main():
     required = {
         "serverless.yml",
         "infra/platform-connection.json",
+        "infra/manual-response-grant.yml",
+        "infra/manual-operator-grant.yml",
+        "docs/manual-responses.md",
         "scripts/merge_platform_connection.py",
         "scripts/platform-connection-rules.js",
         "requirements.lock",
@@ -34,6 +44,7 @@ def main():
         "scripts/fleet.py",
         "scripts/bootstrap_agent.py",
         "src/opencdr_fleet/handlers.py",
+        "src/opencdr_fleet/manual_responses.py",
         "README.md",
         "LICENSE",
     }
