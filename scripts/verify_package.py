@@ -57,6 +57,7 @@ def main():
                     "-S",
                     "-c",
                     "import sys; sys.path.insert(0, sys.argv[1]); import opencdr_fleet.handlers; "
+                    "import opencdr_fleet.manual_responses; "
                     "print('Isolated Lambda runtime import passed')",
                     directory,
                 ],

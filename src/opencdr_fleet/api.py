@@ -165,6 +165,13 @@ def dispatch(event, store):
     method, path = event.get("httpMethod", ""), event.get("path", "")
     query = event.get("queryStringParameters") or {}
     params = event.get("pathParameters") or {}
+    manual = re.fullmatch(
+        r"/v1/agents/([a-z0-9-]+)/manual-responses/(capabilities|execute|status|rollback)", path
+    )
+    if manual:
+        from .manual_responses import handle
+
+        return handle(store, event, manual[1], manual[2])
     if path == "/v1/notifications" or path.startswith("/v1/notifications/"):
         from .notifications import handle
 

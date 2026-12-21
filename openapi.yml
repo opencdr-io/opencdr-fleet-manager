@@ -11,6 +11,53 @@ info:
 security:
 - awsSigV4: []
 paths:
+  /management/responder/v1/agents/{agent_id}/manual-responses/{operation}:
+    post:
+      summary: Relay one manual request, rollback or status check to a registered Core
+      description: |
+        An explicit responder grant binds the workspace, agent, registration revision and Core.
+        Send the binding for capabilities, add request_id for status, or send the full command
+        for execute and rollback. Use status with the same request_id after any uncertain result.
+        Never send secrets. The identifier of the selected access key is required for commands.
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$'}
+        - name: operation
+          in: path
+          required: true
+          schema: {type: string, enum: [capabilities, execute, status, rollback]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {$ref: '#/components/schemas/ManualResponseBinding'}
+                - {$ref: '#/components/schemas/ManualResponseLookup'}
+                - {$ref: '#/components/schemas/ManualResponseCommand'}
+      responses:
+        '200':
+          description: Core capabilities or original request receipt. Check state and verified.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/ManualResponseCapabilities'}
+                  - {$ref: '#/components/schemas/ManualResponseReceipt'}
+        '400':
+          description: Invalid command or binding
+        '403':
+          description: Access denied, grant missing or required peer absent
+        '404':
+          description: No matching registration, capability or receipt
+        '409':
+          description: Registration changed, approval expired or Core rejected the operation
+        '502':
+          description: Unconfirmed response. Use status with the original request ID.
+        '503':
+          description: Grant service unavailable
   /management/administrator/v1/notifications:
     get:
       summary: List Fleet notification scopes and latest receipts
@@ -5496,6 +5543,78 @@ components:
       name: Authorization
       x-amazon-apigateway-authtype: awsSigv4
   schemas:
+    ManualResponseBinding:
+      type: object
+      additionalProperties: false
+      required: [version, workspace_id, agent_id, account_id, region, stage]
+      properties:
+        version: {type: integer, enum: [1]}
+        workspace_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        agent_id: {type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$'}
+        account_id: {type: string, pattern: '^[0-9]{12}$'}
+        region: {type: string, pattern: '^[a-z]{2}-[a-z]+-[0-9]$'}
+        stage: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+    ManualResponseLookup:
+      type: object
+      additionalProperties: false
+      required: [version, workspace_id, agent_id, account_id, region, stage, request_id]
+      properties:
+        version: {type: integer, enum: [1]}
+        workspace_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        agent_id: {type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$'}
+        account_id: {type: string, pattern: '^[0-9]{12}$'}
+        region: {type: string, pattern: '^[a-z]{2}-[a-z]+-[0-9]$'}
+        stage: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        request_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+    ManualResponseCommand:
+      type: object
+      additionalProperties: false
+      required: [version, workspace_id, agent_id, account_id, region, stage, request_id, original_request_id, detection_id, choice, access_key_id, user_name, actor_id, approver_id, expires_at]
+      properties:
+        version: {type: integer, enum: [1]}
+        workspace_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        agent_id: {type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$'}
+        account_id: {type: string, pattern: '^[0-9]{12}$'}
+        region: {type: string, pattern: '^[a-z]{2}-[a-z]+-[0-9]$'}
+        stage: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        request_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        original_request_id: {type: string, nullable: true, pattern: '^[a-f0-9]{64}$', description: 'Null for execute. For rollback, the original verified command ID.'}
+        detection_id: {type: string, pattern: '^[!-~]{1,512}$'}
+        choice: {type: string, enum: [created-key, actor-key]}
+        access_key_id: {type: string, writeOnly: true, pattern: '^AKIA[A-Z0-9]{16}$'}
+        user_name: {type: string, writeOnly: true, pattern: '^[a-zA-Z0-9_+=,.@-]{1,64}$'}
+        actor_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        approver_id: {type: string, nullable: true, pattern: '^[a-f0-9]{64}$'}
+        expires_at: {type: integer, description: 'Unix seconds, at most 300 seconds ahead.'}
+    ManualResponseCapabilities:
+      type: object
+      additionalProperties: false
+      required: [version, workspace_id, agent_id, account_id, region, stage, operations, require_peer]
+      properties:
+        version: {type: integer, enum: [1]}
+        workspace_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        agent_id: {type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$'}
+        account_id: {type: string, pattern: '^[0-9]{12}$'}
+        region: {type: string, pattern: '^[a-z]{2}-[a-z]+-[0-9]$'}
+        stage: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        operations: {type: array, items: {type: string, enum: [disable-access-key, rollback]}, minItems: 2, maxItems: 2, uniqueItems: true}
+        require_peer: {type: boolean}
+    ManualResponseReceipt:
+      type: object
+      additionalProperties: false
+      required: [version, workspace_id, agent_id, account_id, region, stage, request_id, operation, state, verified, reversible]
+      properties:
+        version: {type: integer, enum: [1]}
+        workspace_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        agent_id: {type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$'}
+        account_id: {type: string, pattern: '^[0-9]{12}$'}
+        region: {type: string, pattern: '^[a-z]{2}-[a-z]+-[0-9]$'}
+        stage: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        request_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        operation: {type: string, enum: [execute, rollback]}
+        state: {type: string, enum: [succeeded, failed, pending, unknown]}
+        verified: {type: boolean}
+        reversible: {type: boolean}
     CoreLambdaHealth:
       type: object
       additionalProperties: false

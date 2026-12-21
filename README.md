@@ -287,6 +287,13 @@ recovery acceptance.
 
 Detection handling and triage access: see [operator notes](docs/detection-handling.md).
 
+### Manual responses and rollback
+
+[Configure a separate responder grant](docs/manual-responses.md) to let a workspace
+request an access-key disablement or a verified rollback on one registered Core.
+Fleet relays the request. Core checks the target and reports the result.
+The observer connection stays read-only.
+
 ## Operational cases (P2 candidate)
 
 The local candidate adds shared operational cases: Core owns standalone cases,
