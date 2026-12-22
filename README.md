@@ -4,6 +4,25 @@ An optional Serverless management service deployed in your organization's **AWS
 security account**. Use it when managing multiple OpenCDR Core deployments.
 Single-agent operators can continue connecting directly to Core.
 
+## Choose a task
+
+- **New to Fleet?** Follow [Monitor multiple AWS accounts](https://opencdr.io/docs/start/multiple-accounts/).
+  In your terminal, use `ocdr install fleet` in the security account, then
+  `ocdr install core` to select the accounts to monitor.
+- **Already running Fleet?** [Connect your workspace](https://opencdr.io/docs/fleet/connect/)
+  with `ocdr install connect`. The Control Plane's observer can read Fleet
+  data. It cannot disable keys or approve responses.
+- **Synced an account but see no detections?** Check the Core report,
+  collection, rule and event source [in order](https://opencdr.io/docs/troubleshoot/no-detections/).
+
+Check [versions and capabilities](https://opencdr.io/docs/reference/compatibility/)
+before following the source reference below. As of 22 December 2026,
+[0.2.0](https://github.com/opencdr-io/opencdr-fleet-manager/releases/tag/v0.2.0)
+is the published Fleet release. The 0.3.0 development source includes
+features such as central notifications that 0.2.0 cannot provide.
+
+## How Fleet works
+
 Fleet Manager polls enabled agents every minute by default, caches their reported status and
 configuration, independently collects durable detection feeds, and forwards explicitly requested API calls. It does not deploy
 Core stacks, create cross-account IAM roles, execute its own incident response, or
@@ -27,10 +46,9 @@ See [detection collection](docs/detection-collection.md) for cadence, receipt se
 metrics, recovery limits and remaining P1 acceptance. Central detection queries and a read-only web preview are implemented locally;
 historical backfill, ownership migration and live acceptance remain pending.
 
-Set up [central notifications](docs/notifications.md) for new live detections from
-selected agents or all current and future agents. Channels include Slack, Discord,
-email via SNS, Security Hub, Jira Cloud and a public HTTPS webhook. This optional
-0.3.0 development feature starts with no destinations.
+For a compatible build, see [notification setup](https://opencdr.io/docs/operate/notifications/)
+and the [development reference](docs/notifications.md). Choose selected
+agents or all current and future agents. New installations have no destinations.
 
 ## What is included
 
@@ -74,7 +92,7 @@ the deployment templates, operator scripts, and locked requirements.
 
 ## Install and manage the service
 
-Follow the [ocdr installation guide](https://github.com/opencdr-io/ocdr#install-from-source)
+Follow the [ocdr installation guide](https://opencdr.io/docs/start/multiple-accounts/)
 to install the CLI, then run `ocdr install fleet` for guided setup. For a reviewed
 source build, use the package and deploy commands below. The CLI manages the source
 checkout and build tools.

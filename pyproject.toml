@@ -29,7 +29,7 @@ dev = ["pytest>=8,<10", "moto[dynamodb,ssm,sqs,apigateway]>=5,<6", "ruff>=0.12,<
 [project.urls]
 Homepage = "https://github.com/opencdr-io/opencdr-fleet-manager"
 Repository = "https://github.com/opencdr-io/opencdr-fleet-manager"
-Documentation = "https://github.com/opencdr-io/opencdr-fleet-manager/blob/main/README.md"
+Documentation = "https://opencdr.io/docs/start/multiple-accounts/"
 Issues = "https://github.com/opencdr-io/opencdr-fleet-manager/issues"
 
 [tool.hatch.build.targets.wheel]

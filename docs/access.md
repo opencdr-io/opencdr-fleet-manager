@@ -1,5 +1,10 @@
 # Access setup
 
+For a hosted workspace, start with [Connect the hosted platform](#connect-the-hosted-platform).
+Read [what OpenCDR can access](https://opencdr.io/docs/security/access-and-data/)
+before approving AWS changes. The general Fleet API policies below cover
+other callers. Keep them separate from the dedicated workspace observer.
+
 Use AWS roles or IAM Identity Center profiles. No IAM user is required. These
 permissions are distinct:
 
@@ -80,9 +85,38 @@ separate integration step; this service does not configure Vercel/OIDC for you.
 
 ## Connect the hosted platform
 
-The Fleet stack can create a role for the hosted platform and store its connection
-bundle in AWS Secrets Manager. This is optional. Leave both parameters blank to
-omit the role and secret.
+### Guided connection with ocdr 0.16.4
+
+Use the workstation with the saved Fleet installation. See the
+[workspace connection guide](https://opencdr.io/docs/fleet/connect/) for prerequisites.
+
+1. **Control Plane** — In the intended workspace, open **Fleet → Setup**.
+   Copy the Role ARN and the full External ID for that workspace.
+2. **Terminal** — Run `ocdr install connect`. Select the saved manager and
+   enter the two values. To add another workspace, choose **Connect another
+   workspace**. Review the AWS account, Region, stage and observer permissions
+   before approving. A new workspace stack can incur AWS charges.
+3. **Control Plane** — Once the installer verifies the connection, paste the
+   full private `*.fleet.connection.json` into **Paste Fleet connection JSON**
+   in the same workspace. Select **Connect Fleet Manager**. Keep the file out
+   of chat, logs and tickets. The installation file is for Core setup.
+
+Check the Fleet identity, then the sync result. A successful sync with zero
+accounts means the current inventory returned no accounts. Check Core
+registration. For a listed account, verify its latest Core report and
+[test detection delivery](https://opencdr.io/docs/troubleshoot/no-detections/) separately.
+
+If you see `FLEET-02`, ask the platform administrator to check whether this
+workspace can assume the exact observer role using the matching External ID.
+Reinstalling Fleet does not fix a missing grant. The observer cannot execute
+[response actions](https://opencdr.io/docs/respond/).
+
+### Manual CloudFormation connection
+
+Choose this path when an administrator manages the Fleet stack directly
+and its template supports the parameters below. Leave both parameters
+blank to omit the role and secret. Skip this procedure after a successful
+guided connection.
 
 1. Start a Fleet connection in the hosted platform and copy the platform bootstrap
    role ARN and the external ID it issues for the connection.
@@ -93,6 +127,8 @@ omit the role and secret.
    in Secrets Manager using your AWS identity and paste the JSON into the hosted
    platform's connection bundle field. Verify the deployment and then sync
    inventory.
+
+### Observer permissions
 
 The role lets the specified bootstrap role use `sts:AssumeRole` with the issued
 external ID. The platform bootstrap role also needs permission to assume the
